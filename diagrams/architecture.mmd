@@ -1,0 +1,45 @@
+flowchart TB
+    VEH([Vehicle IoT module<br/>GPS + LTE, every 4 s in ride,<br/>every 60 s parked])
+    RIDER([Rider app])
+    OPS([Operator dashboard])
+
+    ING[Position Ingest Gateway<br/>MQTT broker cluster, mTLS,<br/>validation, GPS-jump filter]
+    KP[[Kafka topic vehicle.positions<br/>64 partitions, key = vehicle_id<br/>retention 24 h, RF 3]]
+    KS[[Kafka topic vehicle.status<br/>RESERVED / IN_RIDE / AVAILABLE]]
+    PCP[Position Consumer Pool<br/>group geo-indexer, 8-64 consumers,<br/>coalesce latest per vehicle]
+    TCP[Telemetry Consumer Pool<br/>group telemetry-writer]
+    GEO[(Geo Index<br/>Redis Cluster, shard per city<br/>geohash p5/p6/p7 cells + vehicle hash)]
+    TEL[(Telemetry Store<br/>time-series, tracks, 1 year)]
+
+    APIGW[API Gateway<br/>JWT, rate limit]
+    LB[Load Balancer<br/>Least Connections]
+    NSS[Nearby Search Service<br/>3x3 geohash block + haversine]
+    SC[(Search cache<br/>per cell, TTL 1 s)]
+    RES[Reservation and Unlock Service<br/>conditional UPDATE, Idempotency-Key]
+    VDB[(Vehicle State DB<br/>PostgreSQL, CP)]
+    GF[Geofence Service<br/>parking and no-ride zones]
+    CMD[Command Service<br/>unlock / lock via MQTT]
+
+    VEH -->|MQTT QoS 1 position| ING
+    ING -->|produce acks=all| KP
+    KP --> PCP
+    KP --> TCP
+    PCP -->|SADD / SREM cells, HSET| GEO
+    TCP --> TEL
+
+    RIDER -->|GET /vehicles/nearby| APIGW
+    RIDER -->|POST /reservations, /unlock| APIGW
+    APIGW --> LB
+    LB --> NSS
+    LB --> RES
+    NSS --> SC
+    NSS -->|cells read| GEO
+    RES -->|AVAILABLE to RESERVED| VDB
+    RES --> GF
+    RES -->|status event| KS
+    KS --> PCP
+    RES --> CMD
+    CMD -->|MQTT unlock command| ING
+    ING -->|command| VEH
+    OPS --> TEL
+    OPS --> GEO
